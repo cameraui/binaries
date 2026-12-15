@@ -75,6 +75,18 @@ jobs:
       - name: List packed output
         run: ls -R "packages/${{ steps.resolve.outputs.package }}/npm"
 
+      - name: Azure login for Windows signing
+        if: vars.AZURE_CLIENT_ID != ''
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign Windows binaries
+        if: vars.AZURE_CLIENT_ID != ''
+        run: node .github/scripts/sign-windows.mjs "packages/${{ steps.resolve.outputs.package }}/npm"
+
       - name: Publish
         run: |
           # OIDC trusted publishing needs npm >= 11.5.1
