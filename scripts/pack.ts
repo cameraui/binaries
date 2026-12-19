@@ -35,19 +35,23 @@ const REPO_URL = 'git+https://github.com/cameraui/binaries.git';
 function parseArgs(argv: string[]): {
   pkg: string;
   version?: string;
+  revision?: string;
   target?: string;
 } {
   const [pkg, ...rest] = argv;
   if (!pkg) {
-    throw new Error('Usage: tsx scripts/pack.ts <package> [--version <tag>] [--target <target>]');
+    throw new Error('Usage: tsx scripts/pack.ts <package> [--version <tag>] [--revision <n>] [--target <target>]');
   }
 
   let version: string | undefined;
+  let revision: string | undefined;
   let target: string | undefined;
 
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--version') {
       version = rest[++i];
+    } else if (rest[i] === '--revision') {
+      revision = rest[++i];
     } else if (rest[i] === '--target') {
       target = rest[++i];
     } else {
@@ -55,7 +59,20 @@ function parseArgs(argv: string[]): {
     }
   }
 
-  return { pkg, version, target };
+  if (revision !== undefined && !/^[1-9]\d*$/.test(revision)) {
+    throw new Error(`--revision must be a positive number, got "${revision}"`);
+  }
+
+  return { pkg, version, revision, target };
+}
+
+// npm never takes a published version twice, and a plain suffix would sort below the original:
+// 2.15.4 becomes 2.15.5-1, which upstream 2.15.5 replaces later, 1.10.0-cui.4 becomes 1.10.0-cui.4.1
+function npmVersionFor(ver: string, revision: string | undefined): string {
+  if (!revision) return ver;
+  if (ver.includes('-')) return `${ver}.${revision}`;
+  const [major, minor, patch] = ver.split('.').map(Number);
+  return `${major}.${minor}.${patch + 1}-${revision}`;
 }
 
 function readJson<T>(file: string): T {
@@ -183,7 +200,16 @@ function verifyChecksums(asset: string, assets: ReleaseAssets, archivePath: stri
   }
 }
 
-async function packTarget(pkg: string, config: BinaryConfig, tag: string, ver: string, target: string, assets: ReleaseAssets, license: LicenseFile): Promise<string> {
+async function packTarget(
+  pkg: string,
+  config: BinaryConfig,
+  tag: string,
+  ver: string,
+  npmVersion: string,
+  target: string,
+  assets: ReleaseAssets,
+  license: LicenseFile,
+): Promise<string> {
   const { os, cpu } = osCpu(target);
   const isWin = os === 'win32';
 
@@ -226,7 +252,7 @@ async function packTarget(pkg: string, config: BinaryConfig, tag: string, ver: s
     const platformPackageName = `@camera.ui/${pkg}-${target}`;
     writeJson(join(pkgDir, 'package.json'), {
       name: platformPackageName,
-      version: ver,
+      version: npmVersion,
       os: [os],
       cpu: [cpu],
       main: outBinary,
@@ -239,7 +265,7 @@ async function packTarget(pkg: string, config: BinaryConfig, tag: string, ver: s
       },
     });
 
-    console.log(`  ✓ ${platformPackageName}@${ver}`);
+    console.log(`  ✓ ${platformPackageName}@${npmVersion}`);
     return platformPackageName;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -247,7 +273,7 @@ async function packTarget(pkg: string, config: BinaryConfig, tag: string, ver: s
 }
 
 async function main(): Promise<void> {
-  const { pkg, version: versionOverride, target } = parseArgs(process.argv.slice(2));
+  const { pkg, version: versionOverride, revision, target } = parseArgs(process.argv.slice(2));
 
   const mainPkgPath = join(ROOT, 'packages', pkg, 'package.json');
   if (!existsSync(mainPkgPath)) {
@@ -266,9 +292,10 @@ async function main(): Promise<void> {
 
   const ver = (versionOverride ?? config.version).replace(/^v/, '');
   const tag = `${config.tagPrefix ?? 'v'}${ver}`;
+  const npmVersion = npmVersionFor(ver, revision);
   const targets = target ? [target] : Object.keys(config.targets);
 
-  console.log(`Packing ${pkg} ${tag} for: ${targets.join(', ')}`);
+  console.log(`Packing ${pkg} ${tag} as ${npmVersion} for: ${targets.join(', ')}`);
 
   const assets = await fetchReleaseAssets(config.releaseRepo, tag);
   const license = await fetchLicense(config.releaseRepo, tag, config.license ?? 'MIT');
@@ -280,16 +307,16 @@ async function main(): Promise<void> {
     if (!config.targets[t]) {
       throw new Error(`No asset configured for target "${t}"`);
     }
-    const name = await packTarget(pkg, config, tag, ver, t, assets, license);
-    optionalDependencies[name] = ver;
+    const name = await packTarget(pkg, config, tag, ver, npmVersion, t, assets, license);
+    optionalDependencies[name] = npmVersion;
   }
 
-  mainPkg.version = ver;
+  mainPkg.version = npmVersion;
   mainPkg.camerauiBinary = { ...config, version: tag };
   mainPkg.optionalDependencies = Object.fromEntries(Object.entries(optionalDependencies).sort(([a], [b]) => a.localeCompare(b)));
   writeJson(mainPkgPath, mainPkg);
 
-  console.log(`Done. Main package @camera.ui/${pkg}@${ver} updated.`);
+  console.log(`Done. Main package @camera.ui/${pkg}@${npmVersion} updated.`);
 }
 
 main().catch((error) => {

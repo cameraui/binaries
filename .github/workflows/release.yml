@@ -23,6 +23,10 @@ on:
         description: "Release tag to fetch (e.g. v1.0.3). Leave empty to use the version in package.json."
         required: false
         type: string
+      revision:
+        description: "Republish an already published version under a new npm version, 1 turns 2.15.4 into 2.15.5-1. Leave empty for a normal release."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -50,6 +54,8 @@ jobs:
 
       - name: Resolve package and version
         id: resolve
+        env:
+          REVISION: ${{ inputs.revision }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             PACKAGE="${{ inputs.package }}"
@@ -62,15 +68,19 @@ jobs:
           fi
           echo "package=$PACKAGE" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Releasing $PACKAGE @ ${VERSION:-<package.json>}"
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+          echo "Releasing $PACKAGE @ ${VERSION:-<package.json>}${REVISION:+ revision $REVISION}"
 
       - name: Pack platform packages
+        env:
+          PACKAGE: ${{ steps.resolve.outputs.package }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          REVISION: ${{ steps.resolve.outputs.revision }}
         run: |
-          if [ -n "${{ steps.resolve.outputs.version }}" ]; then
-            npm run pack -- "${{ steps.resolve.outputs.package }}" --version "${{ steps.resolve.outputs.version }}"
-          else
-            npm run pack -- "${{ steps.resolve.outputs.package }}"
-          fi
+          ARGS=("$PACKAGE")
+          if [ -n "$VERSION" ]; then ARGS+=(--version "$VERSION"); fi
+          if [ -n "$REVISION" ]; then ARGS+=(--revision "$REVISION"); fi
+          npm run pack -- "${ARGS[@]}"
 
       - name: List packed output
         run: ls -R "packages/${{ steps.resolve.outputs.package }}/npm"
